@@ -89,7 +89,7 @@ export function PlazaScreen({ panel, onPanel, onBattle, suspended }: Props) {
   }, [ok, t, world]);
   // Walk in (again when name or partner change, so everyone sees the new partner); walk out when leaving.
   useEffect(() => { if (ok) return () => t.hub(false); }, [ok, t]);
-  useEffect(() => { if (ok) t.hub(true, name, s.partner, spawn, s.trainer); }, [ok, t, name, s.partner, spawn, s.trainer]);
+  useEffect(() => { if (ok) t.hub(true, name, s.partner, spawn); }, [ok, t, name, s.partner, spawn]);
   // This player's spot and gestures go to everyone else in the plaza.
   useEffect(() => {
     if (!world || !ok) return;
@@ -97,7 +97,7 @@ export function PlazaScreen({ panel, onPanel, onBattle, suspended }: Props) {
     return () => offs.forEach(off => off());
   }, [world, ok, t]);
 
-  const others = useMemo<HubPeer[]>(() => members.filter(m => m.id !== you).map(m => ({ id: m.id, partner: m.avatar ?? DEFAULT_CHARACTER, trainer: m.trainer, at: { x: m.x, z: m.z, face: m.face } })), [members, you]);
+  const others = useMemo<HubPeer[]>(() => members.filter(m => m.id !== you).map(m => ({ id: m.id, partner: m.avatar ?? DEFAULT_CHARACTER, at: { x: m.x, z: m.z, face: m.face } })), [members, you]);
   // Get the host and whoever is already here ready while the travel into the town plays (no extra veil).
   const othersRef = useRef(others); othersRef.current = others;
   const prepared = useRef(false);
@@ -108,8 +108,8 @@ export function PlazaScreen({ panel, onPanel, onBattle, suspended }: Props) {
   }, [world, ok, you]);
   useEffect(() => {
     if (!world || suspended) return;
-    world.setLayout({ mode: 'hub', mine: s.partner, spawn, others, trainer: s.trainer });
-  }, [world, suspended, s.partner, spawn, others, s.trainer]);
+    world.setLayout({ mode: 'hub', mine: s.partner, spawn, others });
+  }, [world, suspended, s.partner, spawn, others]);
 
   useEffect(() => { if (session.error) setBusy(false); }, [session.errorId, session.error]);
 

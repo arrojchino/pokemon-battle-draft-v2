@@ -225,7 +225,7 @@ export function createTown(opts: { tier: QualityTier }): TownEnvironment {
 
   return {
     scene, camera, groundY: G, radius: RADIUS, colliders, bounds, spawn, spots, key, envPanels,
-    heightAt: (x: number, z: number) => groundField.heightAt(x, z),
+    heightAt: groundField.heightAt,
     update: (t: number) => update(t),
     setQuality,
     dispose,

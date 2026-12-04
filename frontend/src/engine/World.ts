@@ -4,8 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { DEFAULT_TRAINER, type CharacterId, type CoinSide, type PlazaEmote, type PlazaPose, type Spot, type TrainerId } from '@shared';
-import { trainerLook } from './trainerLook.js';
+import type { CharacterId, CoinSide, PlazaEmote, PlazaPose, Spot } from '@shared';
 import { DEFAULT_CHARACTER, characterById, type Emote } from '../characters/roster.js';
 import { CameraDirector, type Shot } from './CameraDirector.js';
 import { FLOOR_Y, MonRig, type Gesture } from './character/MonRig.js';
@@ -16,7 +15,6 @@ import { AdaptiveQuality, EFFECTS, TIERS, initialTier, stepTier, type EffectsLev
 import { GradeShader } from './post/GradeShader.js';
 import { MAX_SLOTS } from './world/Floor.js';
 import { Plaza, PLAZA_SPAWN, RIVAL, isMoveKey, platform, withObstacles, type Bounds, type Walker } from './world/Plaza.js';
-import { Follower } from './world/Follower.js';
 import { GestureQueue } from './world/gestureQueue.js';
 import { PlazaHost, hostFront, hostObstacle } from './world/PlazaHost.js';
 import { WALL_R } from './world/dims.js';
@@ -25,13 +23,10 @@ import { StadiumScene, KEY_POS } from './scenes/StadiumScene.js';
 import { SceneTransitionManager, type EnvId } from './scenes/SceneTransitionManager.js';
 import { disposeTree, envFromPanels } from './scenes/dispose.js';
 import type { EnvShot, IntroEnvironment, TownEnvironment } from './scenes/types.js';
-import type { Trainer } from './character/Trainer.js';
 import { t as tr } from '../i18n/index.js';
 
 export { disposeTree };
 const BLOOM_STRENGTH = 0.55;
-/** A trainer in the town square: walking pace (units per second), footprint radius and how tall it stands. */
-const TRAINER_WALK = 1.25, TRAINER_R = 0.24, TRAINER_H = 0.98;
 /** Partner Pokémon height on the platform (every model is normalised to it). */
 
 export type DuoShot = 'room' | 'match' | 'draft' | 'battle';
@@ -47,12 +42,12 @@ export type Layout =
   /** The plaza: the waiting room as a place. This player walks their partner around; the rival's follows the network. */
   | { mode: 'plaza'; mine: CharacterId; theirs: CharacterId | null; seat: 0 | 1 }
   /**
-   * The main plaza, a town square of its own: every trainer walks there with their partner following. This
-   * player's trainer follows the keys from `spawn`; the others follow the network.
+   * The main plaza, a town square of its own: every player walks their partner Pokemon there. This player's
+   * partner follows the keys from `spawn`; the others follow the network.
    */
-  | { mode: 'hub'; mine: CharacterId; spawn: Spot; others: HubPeer[]; trainer?: TrainerId };
-/** Someone else in the main plaza: their member id, their partner, and where their trainer stood when they came in. */
-export type HubPeer = { id: string; partner: CharacterId; at: Spot; trainer?: TrainerId };
+  | { mode: 'hub'; mine: CharacterId; spawn: Spot; others: HubPeer[] };
+/** Someone else in the main plaza: their member id, their partner, and where it stood when they came in. */
+export type HubPeer = { id: string; partner: CharacterId; at: Spot };
 /** Which environment (scene) shows a layout: the intro, the town square (main plaza, partner showcase) or the stadium. */
 export const envOf = (l: Layout): EnvId => (l.mode === 'intro' ? 'intro' : l.mode === 'hub' || l.mode === 'select' ? 'town' : 'stadium');
 type WalkLayout = Extract<Layout, { mode: 'plaza' | 'hub' }>;
@@ -86,8 +81,8 @@ export type WorldOptions = {
  * The single owner of WebGL. One renderer, one post chain and one animation loop for the whole app; React
  * only calls imperative methods. Three environments, each with its own scene, lights and camera: the intro
  * (`scenes/intro`), the town square (`scenes/town`, the main plaza) and the stadium (`StadiumScene`). Exactly
- * one is drawn per frame; `SceneTransitionManager` changes between them in the dark, and only partner rigs and
- * trainers move from one scene to another. Rendering pauses when the tab is hidden and adapts resolution and
+ * one is drawn per frame; `SceneTransitionManager` changes between them in the dark, and only partner rigs
+ * move from one scene to another. Rendering pauses when the tab is hidden and adapts resolution and
  * features to measured frame times.
  */
 export class World {
@@ -109,14 +104,9 @@ export class World {
   get scene(): THREE.Scene { return this.envObj(this.envId)?.scene ?? this.st.scene; }
   get camera(): THREE.PerspectiveCamera { return this.envObj(this.envId)?.camera ?? this.st.camera; }
   private envObj(id: EnvId) { return id === 'stadium' ? this.st : id === 'town' ? this.town : this.intro; }
-  /** Trainers in the town square, by 'me' or member id ('loading' while the model comes in). */
-  private trainers = new Map<string, Trainer | 'loading'>();
-  private trainerMod: Promise<typeof import('./character/Trainer.js') | null> | null = null;
-  /** Partners following their trainers in the town square, by 'me' or member id. */
-  private followers = new Map<string, Follower>();
-  /** Mouse-controlled follow camera in the town square: yaw and pitch around the trainer, zoom factor, a drag in progress. */
+  /** Mouse-controlled follow camera in the town square: yaw and pitch around the partner, zoom factor, a drag in progress. */
   private orbit = { yaw: 0, pitch: 0.42, zoom: 1, drag: null as null | { id: number; x: number; y: number; moved: boolean; button: number } };
-  /** Where this player's trainer stood when the partner showcase opened (it comes back there). */
+  /** Where this player's partner stood when the partner showcase opened (it comes back there). */
   private hubResume: Spot | null = null;
   /** Intro playback: seconds since it started (-1 before), the next beat, whether the partner is out. */
   private introClock = -1;
@@ -425,12 +415,11 @@ export class World {
     this.applyLayout(this.layout, true);
     this.director.cut(this.shotFor(this.layout));
   }
-  /** Re-parent what moves between scenes (partner rigs, trainers, the walk marker) into environment `id`. */
+  /** Re-parent what moves between scenes (partner rigs, the walk marker) into environment `id`. */
   private moveInto(id: EnvId) {
     const env = this.envObj(id);
     if (!env) return;
     for (const rig of this.rigs.values()) env.scene.add(rig.root);
-    for (const tr of this.trainers.values()) if (tr !== 'loading') { if (id === 'town') env.scene.add(tr.root); else tr.root.removeFromParent(); }
     env.scene.add(this.plaza.marker);
     this.renderPass.scene = env.scene;
     this.renderPass.camera = env.camera;
@@ -443,7 +432,7 @@ export class World {
     this.envId = id;
     if (id === 'town') void this.loadTown();
     if (id === 'intro') void this.loadIntro();
-    if (was === 'town' && id !== 'town') { this.hubResume = null; for (const tr of this.trainers.values()) if (tr !== 'loading') tr.root.removeFromParent(); }
+    if (was === 'town' && id !== 'town') this.hubResume = null;
     // Rigs keep living (cached models); only their parent scene changes.
     if (this.envReady(id)) this.moveInto(id);
     // The intro plays once: free it when the game moves on.
@@ -544,7 +533,7 @@ export class World {
 
   /**
    * Everything the main plaza shows, ready before it is uncovered: the host downloaded, built, uploaded and
-   * compiled, and the partners of the trainers already there loaded and compiled (`ensureRig`). Reports
+   * compiled, and the partners of the players already there loaded and compiled (`ensureRig`). Reports
    * `hubProgress`; resolves when all of that is done and the plaza has been drawn twice behind the veil, or
    * after `timeoutMs`, so the plaza never waits forever (whatever is late fades in when it arrives).
    * Adaptive quality ignores the frames of the entry, so its one-off cost never lowers the tier.
@@ -597,7 +586,7 @@ export class World {
   /** The transition manager applies a layout (at once, or in the dark of a cut or travel). */
   private lastMode: Layout['mode'] | null = null;
   private onApply(l: Layout, modeChanged: boolean, envChanged: boolean) {
-    // Leaving the town square for the partner showcase: remember where the trainer stood.
+    // Leaving the town square for the partner showcase: remember where the partner stood.
     if (l.mode === 'select' && this.lastMode === 'hub') this.hubResume = this.plaza.spot();
     this.lastMode = l.mode;
     if (envChanged) this.switchEnv(envOf(l));
@@ -712,7 +701,7 @@ export class World {
     }
     if (l?.mode === 'hub' && this.town) return this.orbitShot();
     const f = THREE.MathUtils.clamp(Math.sqrt(h / 0.7), 0.85, 1.4);
-    // The main plaza pulls back and up and looks further ahead: the other trainers are the point of it.
+    // The main plaza pulls back and up and looks further ahead: the other partners are the point of it.
     const wide = l?.mode === 'hub' ? 1.55 : 1;
     let cx = w.x * 0.8, cz = w.z + 3.6 * f * wide;
     const r = Math.hypot(cx, cz), max = WALL_R - 1;
@@ -724,16 +713,18 @@ export class World {
   }
 
   /**
-   * The town square's follow camera, under the mouse: behind and above the trainer at the orbit's yaw and pitch,
-   * zoomed with the wheel, pulled in front of any building or wall between it and the trainer.
+   * The town square's follow camera, under the mouse: behind and above the partner at the orbit's yaw and pitch,
+   * zoomed with the wheel, pulled in front of any building or wall between it and the partner. Distance and aim
+   * follow the partner's size, so a small one fills the frame and a big one still fits.
    */
   private orbitShot(): Shot {
-    const w = this.plaza.me, o = this.orbit, town = this.town!;
-    const tx = w.x, ty = FLOOR_Y + TRAINER_H * 0.78, tz = w.z;
+    const w = this.plaza.me, o = this.orbit, town = this.town!, l = this.layout;
+    const h = (l?.mode === 'hub' ? this.rigs.get(l.mine)?.height : undefined) ?? 0.7;
+    const tx = w.x, ty = (town.heightAt?.(w.x, w.z) ?? FLOOR_Y) + h * 0.62, tz = w.z;
     const portrait = this.camera.aspect < 0.85 ? 1.35 : 1;
-    let dist = 4.1 * o.zoom * portrait;
+    let dist = 4.1 * o.zoom * portrait * THREE.MathUtils.clamp(0.45 + h * 0.6, 0.7, 1.8);
     const cp = Math.cos(o.pitch), dx = Math.sin(o.yaw) * cp, dz = Math.cos(o.yaw) * cp, dy = Math.sin(o.pitch);
-    // March from the trainer toward the camera: stop before the first point inside a building or past the edge.
+    // March from the partner toward the camera: stop before the first point inside a building or past the edge.
     const steps = 12;
     for (let i = 1; i <= steps; i++) {
       const d = (dist * i) / steps, x = tx + dx * d, z = tz + dz * d;
@@ -741,7 +732,7 @@ export class World {
       if (Math.abs(at.x - x) + Math.abs(at.z - z) > 0.04 && ty + dy * d < 4.5) { dist = Math.max(1.1, (dist * (i - 1)) / steps); break; }
     }
     const pos: [number, number, number] = [tx + dx * dist, Math.max(FLOOR_Y + 0.35, ty + dy * dist), tz + dz * dist];
-    // Look a little ahead of the trainer so the partner behind it and the way forward share the frame.
+    // Look a little ahead of the partner so it and the way forward share the frame.
     return { pos, target: [tx - dx * 0.6, ty - 0.12, tz - dz * 0.6], fov: 44, time: o.drag?.moved ? 0.08 : 0.32 };
   }
 
@@ -774,21 +765,15 @@ export class World {
       const p = this.plaza;
       if (l.mode === 'plaza' && (modeChanged || this.plazaSeat !== l.seat)) { this.plazaSeat = l.seat; p.enter(PLAZA_SPAWN[l.seat]); p.peer(RIVAL, PLAZA_SPAWN[1 - l.seat]); }
       if (l.mode === 'hub') {
-        // Back from the partner showcase: the trainer is where it was, not at the entrance.
-        if (modeChanged) { p.enter(this.hubResume ?? l.spawn); this.hubResume = null; this.hubRigs.clear(); this.followers.clear(); }
+        // Back from the partner showcase: the partner is where it was, not at the entrance.
+        if (modeChanged) { p.enter(this.hubResume ?? l.spawn); this.hubResume = null; this.hubRigs.clear(); }
         // Whoever left is forgotten; newcomers appear where they stood when they came in.
         const here = new Set(l.others.map(o => o.id));
         for (const id of [...p.peers.keys()]) if (!here.has(id)) { p.drop(id); this.hubRigs.delete(id); }
         for (const o of l.others) p.peer(o.id, o.at);
       }
-      if (l.mode === 'hub') {
-        // In the town the walkers are the trainers; partners stand where their followers are.
-        for (const [k, w] of this.walkers(l)) slots.push({ key: k, x: w.x, z: w.z, facing: w.face, focus: false });
-        this.syncTrainers(l);
-      } else {
-        slots.push({ key: l.mine, x: p.me.x, z: p.me.z, facing: p.me.face, focus: false });
-        for (const [id, key] of this.peerKeys(l)) { const w = p.peer(id); slots.push({ key, x: w.x, z: w.z, facing: w.face, focus: false }); }
-      }
+      slots.push({ key: l.mine, x: p.me.x, z: p.me.z, facing: p.me.face, focus: false });
+      for (const [id, key] of this.peerKeys(l)) { const w = p.peer(id); slots.push({ key, x: w.x, z: w.z, facing: w.face, focus: false }); }
       accent = l.mine;
     } else {
       for (const rig of this.rigs.values()) { rig.stride(0, 1); rig.setFade(1); }
@@ -796,7 +781,6 @@ export class World {
       this.plaza.keys.clear(); this.steering = false; this.plaza.marker.visible = false; this.orbit.drag = null;
       this.st.key.position.copy(KEY_POS); this.st.key.target.position.set(0, 1, 0);
     }
-    if (l.mode !== 'hub') this.syncTrainers(null);
     this.canvas.style.touchAction = walking(l) ? 'none' : '';
     if (l.mode === 'duo') {
       if (l.mine) slots.push({ key: l.mine, x: -1.05, z: 0, facing: 0.42, focus: false });
@@ -868,73 +852,9 @@ export class World {
     if (l.mode === 'plaza') { const tk = this.theirsKey(l); return tk ? [[RIVAL, tk]] : []; }
     return l.others.map(o => [o.id, this.hubKey(o)]);
   }
-  /** Every partner on the field, this player's first, as [rig key, walker] (in the town: their followers). */
+  /** Every partner on the field, this player's first, as [rig key, walker]. */
   private walkers(l: WalkLayout): [string, Walker][] {
-    if (l.mode === 'hub') return [[l.mine, this.follower('me').w], ...this.peerKeys(l).map(([id, key]) => [key, this.follower(id).w] as [string, Walker])];
     return [[l.mine, this.plaza.me], ...this.peerKeys(l).map(([id, key]) => [key, this.plaza.peer(id)] as [string, Walker])];
-  }
-  /** The partner following a trainer ('me' or a member id), created on first use. */
-  private follower(id: string): Follower {
-    let f = this.followers.get(id);
-    if (!f) { f = new Follower(); f.side = id === 'me' ? 1 : (id.charCodeAt(id.length - 1) % 2 ? -1 : 1); this.followers.set(id, f); }
-    return f;
-  }
-  /**
-   * Trainers for this player and everyone in the town square (null: none, outside the town). Models load in the
-   * background, each one shared; whoever left loses theirs.
-   */
-  private syncTrainers(l: Extract<Layout, { mode: 'hub' }> | null) {
-    const want = new Map<string, CharacterId>();
-    const model = new Map<string, TrainerId>();
-    if (l) {
-      want.set('me', l.mine); model.set('me', l.trainer ?? DEFAULT_TRAINER);
-      for (const o of l.others) { want.set(o.id, o.partner); model.set(o.id, o.trainer ?? DEFAULT_TRAINER); }
-    }
-    for (const [id, tr] of this.trainers) {
-      // A trainer cannot switch model in place: someone who picked another model gets a new trainer.
-      const stale = want.has(id) && this.trainerModels.get(id) !== model.get(id);
-      if (want.has(id) && !stale) continue;
-      if (tr !== 'loading') { tr.root.removeFromParent(); tr.dispose(); }
-      this.trainers.delete(id); this.trainerModels.delete(id);
-      if (!stale) this.followers.delete(id);
-    }
-    if (!l) return;
-    // A failed import is not remembered: the next sync tries again (it used to stay null for the whole session,
-    // and then no trainer ever appeared again).
-    const mod = this.trainerMod ??= import('./character/Trainer.js').catch(e => { console.warn('[trainer]', e); this.trainerMod = null; return null; });
-    for (const [id, partner] of want) {
-      if (this.trainers.has(id)) continue;
-      this.trainers.set(id, 'loading');
-      const which = model.get(id) ?? DEFAULT_TRAINER;
-      this.trainerModels.set(id, which);
-      const c = characterById(partner);
-      void mod.then(async m => {
-        if (!m) throw new Error('trainer module unavailable');
-        if (this.disposed) return;
-        const look = trainerLook(id, c?.accent ?? '#3ee6ff');
-        const tr = await m.Trainer.load(look, { reducedMotion: this.reducedMotion, model: which });
-        if (this.disposed || this.trainers.get(id) !== 'loading' || this.trainerModels.get(id) !== which) { tr.dispose(); return; }
-        // The trainer stands on the town's ground: its root and both feet follow the ground height under them.
-        tr.root.position.y = FLOOR_Y;
-        const town = this.town;
-        if (town?.heightAt) tr.setGround((x, z) => town.heightAt!(x, z));
-        this.trainers.set(id, tr);
-        if (this.envId === 'town' && this.town) this.town.scene.add(tr.root);
-      }).catch(e => {
-        console.warn('[trainer]', e);
-        // Drop the 'loading' mark so the next sync (a layout change, someone arriving) retries this trainer.
-        if (this.trainers.get(id) === 'loading') { this.trainers.delete(id); this.trainerRetry ??= window.setTimeout(() => this.retryTrainers(), 4000); }
-      });
-    }
-  }
-  private trainerRetry: number | null = null;
-  /** The model each trainer was loaded with (a change of model reloads it). */
-  private trainerModels = new Map<string, TrainerId>();
-  /** Retry trainers whose load failed (once every few seconds while in the town square). */
-  private retryTrainers() {
-    this.trainerRetry = null;
-    const l = this.layout;
-    if (!this.disposed && l?.mode === 'hub' && !this.pendingLayout) this.syncTrainers(l);
   }
   /** The rig for a main-plaza member: an instance of their partner nobody else is using (reused as people come and go). */
   private hubKey(o: HubPeer): string {
@@ -963,11 +883,8 @@ export class World {
     const p = this.plaza;
     if (p.keys.size) return;
     p.halt();
-    if (l.mode === 'hub' && this.town) {
-      // The partner may still be catching up with its trainer: it plays the gesture once it stands still.
-      const f = this.follower('me');
-      if (f.w.speed > 0.05) { this.peerGestures.push('me', g, performance.now() / 1000); return; }
-    }
+    // Still slowing down from a walk: the gesture plays once the partner stands still.
+    if (l.mode === 'hub' && p.me.speed > 0.05) { this.peerGestures.push('me', g, performance.now() / 1000); return; }
     rig.stride(0, 1);
     if (this.gestureKey(l.mine, g)) this.events.emit('plazaEmote', { emote: e });
   }
@@ -1024,7 +941,7 @@ export class World {
   plazaForget(id = RIVAL) { this.peerPoses.delete(id); this.peerGestures.drop(id); }
   /**
    * Another partner's gestures, every frame: a held pose it should be in, a queued gesture once it stands still,
-   * and getting up when its trainer walks off (an older client that never sent `rise`) or the pose ended.
+   * and getting up when it walks off (an older client that never sent `rise`) or the pose ended.
    */
   private peerAct(id: string, key: string, rig: MonRig, w: Walker) {
     let want = this.peerPoses.get(id) ?? null;
@@ -1036,7 +953,7 @@ export class World {
     const g = this.peerGestures.take(id, performance.now() / 1000, still && !rig.resting);
     if (g) this.gestureKey(key, g);
   }
-  /** Walk this player's trainer up to someone in the town square (Find Players). */
+  /** Walk this player's partner up to someone in the town square (Find Players). */
   plazaApproach(id: string) { if (walking(this.layout)) { this.talkOnArrival = false; this.plaza.approach(id); } }
   /** Send this player's spot again on the next frame (someone just arrived or reconnected), and its held pose. */
   plazaResend() {
@@ -1080,11 +997,13 @@ export class World {
     }
     let key: string | null | undefined = null;
     if (l.mode === 'hub') {
-      // Name tags and bubbles ride the trainers in the town square.
+      // Name tags and bubbles ride the partners in the town square, on the ground under them.
       const w = who === 'mine' ? this.plaza.me : this.plaza.peers.get(who)?.w;
-      if (!w || (who !== 'mine' && !this.plaza.peers.get(who)?.here && !this.trainers.has(who))) return out;
-      out.d = this.camera.position.distanceTo(this.anchorV.set(w.x, FLOOR_Y + TRAINER_H, w.z));
-      const v = this.anchorV.set(w.x, FLOOR_Y + TRAINER_H + 0.16, w.z).project(this.camera);
+      const rig = this.rigs.get((who === 'mine' ? l.mine : this.hubRigs.get(who)) ?? '');
+      if (!w || !rig?.isShown || (who !== 'mine' && !this.plaza.peers.get(who)?.here)) return out;
+      const top = rig.root.position.y + rig.height * 1.06;
+      out.d = this.camera.position.distanceTo(this.anchorV.set(w.x, top, w.z));
+      const v = this.anchorV.set(w.x, top + 0.12, w.z).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.3 || v.y < -1.1 || v.y > 2) return out;
       const r = this.canvas.getBoundingClientRect();
       out.x = r.left + (v.x * 0.5 + 0.5) * r.width; out.y = r.top + (0.5 - v.y * 0.5) * r.height; out.on = true;
@@ -1154,72 +1073,55 @@ export class World {
   }
 
   /**
-   * One frame in the town square. The keys (relative to the orbit camera) and clicks walk this player's trainer;
-   * everyone else's trainer replays the network. Each partner follows its trainer with the same `Follower` on every
-   * screen; held poses and gestures play on the partners once they stand still.
+   * One frame in the town square. The keys (relative to the orbit camera) and clicks walk this player's partner;
+   * everyone else's partner replays the network. Every partner stands on the town's ground and turns see-through
+   * while it stands between the camera and this player's; held poses and gestures play once they stand still.
    */
   private stepTown(l: Extract<Layout, { mode: 'hub' }>, dt: number, town: TownEnvironment) {
     const p = this.plaza;
     p.keyYaw = this.orbit.yaw;
-    const sizeTrainer = (w: Walker) => { w.walk = w.run = TRAINER_WALK; w.radius = TRAINER_R; w.turn = 9; };
-    sizeTrainer(p.me);
-    // The walk waits for the trainer's body to come round (a 180 is stepped, not spun on planted feet).
-    const meTr = this.trainerOf('me');
-    p.me.gate = meTr ? () => meTr.walkReady : null;
-    const peers = this.peerKeys(l);
-    for (const [id, key] of peers) { sizeTrainer(p.peer(id)); p.setHere(id, !!this.rigs.get(key)?.isShown || this.trainers.get(id) instanceof Object); }
     const mine = this.rigs.get(l.mine);
-    // Walking off while the partner naps or sits: it gets up with its own clip and catches up.
-    if (mine?.resting && p.wantsToMove) { mine.rise(); this.events.emit('plazaEmote', { emote: 'rise' }); }
+    p.me.size(mine?.height ?? 0.7, mine?.walkSpeed);
+    const peers = this.peerKeys(l);
+    for (const [id, key] of peers) { const rig = this.rigs.get(key); p.peer(id).size(rig?.height ?? 0.7, rig?.walkSpeed); p.setHere(id, !!rig?.isShown); }
+    // Walking off from a nap or a rest: the partner gets up with its own clip first (the walk waits for it).
+    if (mine?.resting && p.wantsToMove && p.hold <= 0) { p.hold = mine.rise(); this.events.emit('plazaEmote', { emote: 'rise' }); }
     const out = p.update(dt);
     if (out) this.events.emit('plazaMove', out);
     if (p.arrived) {
       const w = p.peers.get(p.arrived)?.w;
       p.arrived = null;
-      if (w) { p.me.faceTo(w.x, w.z); this.trainerOf('me')?.wave(); this.plazaEmote('happy'); }
+      if (w) { p.me.faceTo(w.x, w.z); this.plazaEmote('happy'); }
     }
-    const lead = (w: Walker) => ({ x: w.x, z: w.z, face: w.face, speed: w.speed, radius: w.radius });
-    // This player's trainer and partner.
-    const fm = this.follower('me');
-    fm.w.size(mine?.height ?? 0.7, mine?.walkSpeed);
-    fm.update(dt, lead(p.me), this.hubBounds, !!mine?.resting);
-    if (mine) { mine.place(fm.w.x, fm.w.z, fm.w.face, true); mine.root.position.y = town.heightAt?.(fm.w.x, fm.w.z) ?? FLOOR_Y; mine.stride(fm.w.speed, fm.w.walk); }
-    const me = this.trainerOf('me');
-    if (me) { me.place(p.me.x, p.me.z, p.me.face); me.move(p.me.speed); }
-    // A gesture asked for while the partner was still settling plays once it stands still.
-    if (mine) { const g = this.peerGestures.take('me', performance.now() / 1000, fm.w.speed < 0.05 && !mine.resting); if (g && this.gestureKey(l.mine, g)) this.events.emit('plazaEmote', { emote: g }); }
+    const ground = (x: number, z: number) => town.heightAt?.(x, z) ?? FLOOR_Y;
+    if (mine) {
+      mine.place(p.me.x, p.me.z, p.me.face, true); mine.root.position.y = ground(p.me.x, p.me.z); mine.stride(p.me.speed, p.me.walk);
+      // A gesture asked for while still slowing down plays once the partner stands still.
+      const g = this.peerGestures.take('me', performance.now() / 1000, p.me.speed < 0.05 && !mine.resting);
+      if (g && this.gestureKey(l.mine, g)) this.events.emit('plazaEmote', { emote: g });
+    }
     // The host at the Center's door.
-    const h = this.plazaHost.update(dt, p.me, TRAINER_H);
+    const h = this.plazaHost.update(dt, p.me, mine?.height ?? 0.7);
     if (h.greeted) this.events.emit('sound', { cue: 'npcGreet', pan: 0, gain: 0.8 });
     if (h.near !== this.hostNear) { this.hostNear = h.near; this.events.emit('hostNear', { near: h.near }); }
     if (h.near && this.talkOnArrival && p.me.speed < 0.05) { this.talkOnArrival = false; this.events.emit('hostTalk'); }
-    // Everyone else: trainer where the network put it, partner following it; both turn see-through while they
-    // stand between the camera and this player's trainer.
     const c = this.camera.position;
     const px = p.me.x - c.x, pz = p.me.z - c.z, pl = Math.max(1e-3, Math.hypot(px, pz));
-    const blockFade = (key: string, x: number, z: number, r: number, h: number) => {
-      const rx = x - c.x, rz = z - c.z;
+    for (const [id, key] of peers) {
+      const w = p.peer(id), rig = this.rigs.get(key);
+      if (!rig) continue;
+      rig.place(w.x, w.z, w.face, true);
+      rig.root.position.y = ground(w.x, w.z);
+      this.peerAct(id, key, rig, w);
+      rig.stride(w.speed, w.walk);
+      const rx = w.x - c.x, rz = w.z - c.z;
       const along = (rx * px + rz * pz) / pl, off = Math.abs(rx * pz - rz * px) / pl;
-      const blocks = along > 0.3 && along < pl - 0.2 && off < r + p.me.radius + h * 0.3;
+      const blocks = along > 0.3 && along < pl - 0.2 && off < w.radius + p.me.radius + rig.height * 0.3;
       let f = this.fades.get(key) ?? 1;
       f += ((blocks ? 0.28 : 1) - f) * (1 - Math.exp(-8 * dt));
       this.fades.set(key, f);
-      return f > 0.995 ? 1 : f;
-    };
-    for (const [id, key] of peers) {
-      const w = p.peer(id), rig = this.rigs.get(key), f = this.follower(id);
-      f.w.size(rig?.height ?? 0.7, rig?.walkSpeed);
-      f.update(dt, lead(w), this.hubBounds, !!rig?.resting);
-      const tr = this.trainerOf(id);
-      if (tr) { tr.place(w.x, w.z, w.face); tr.move(w.speed); tr.setFade(blockFade(`t:${id}`, w.x, w.z, w.radius, TRAINER_H)); }
-      if (!rig) continue;
-      rig.place(f.w.x, f.w.z, f.w.face, true);
-      rig.root.position.y = town.heightAt?.(f.w.x, f.w.z) ?? FLOOR_Y;
-      this.peerAct(id, key, rig, f.w);
-      rig.stride(f.w.speed, f.w.walk);
-      rig.setFade(blockFade(key, f.w.x, f.w.z, f.w.radius, rig.height));
+      rig.setFade(f > 0.995 ? 1 : f);
     }
-    for (const tr of this.trainers.values()) if (tr !== 'loading') tr.update(dt);
     p.marker.material.color.copy(this.accent);
     // The moon's shadows follow this player around the square.
     const key = town.key, off = this.keyOffset ??= key.position.clone().sub(key.target.position);
@@ -1227,7 +1129,6 @@ export class World {
     this.director.go(this.plazaShot());
   }
   private keyOffset: THREE.Vector3 | null = null;
-  private trainerOf(id: string): Trainer | null { const t = this.trainers.get(id); return t && t !== 'loading' ? t : null; }
   /** Plaza gaze: ahead while walking, at the nearest partner when close, otherwise the default (camera or pointer). */
   private walkGaze(all: [string, Walker][], key: string, rig: MonRig) {
     const w = all.find(([k]) => k === key)?.[1];
@@ -1264,7 +1165,7 @@ export class World {
     this.pointerIdle = 0;
     const d = this.orbit.drag;
     if (d && d.id === e.pointerId) {
-      // Town square: dragging turns the camera around the trainer (left drag on the ground, or right drag).
+      // Town square: dragging turns the camera around the partner (left drag on the ground, or right drag).
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx, dy) > 5) d.moved = true;
       if (d.moved) {
@@ -1304,7 +1205,7 @@ export class World {
     e.preventDefault();
     this.orbit.zoom = THREE.MathUtils.clamp(this.orbit.zoom * Math.exp(e.deltaY * 0.0012), 0.55, 1.9);
   }
-  /** Turn the town camera to look the way this player's trainer faces (after entering, or on request). */
+  /** Turn the town camera to look the way this player's partner faces (after entering, or on request). */
   resetCamera() { this.orbit.yaw = wrapAngle(this.plaza.me.face + Math.PI); this.orbit.pitch = 0.42; this.orbit.zoom = 1; }
   /** Plazas: walk to the floor point under the pointer, or up to someone's partner when it was pressed. */
   private steerTo(press: boolean) {
@@ -1508,8 +1409,6 @@ export class World {
     this.removeListeners.forEach(f => f());
     for (const r of this.rigs.values()) r.dispose();
     this.rigs.clear();
-    for (const tr of this.trainers.values()) if (tr !== 'loading') tr.dispose();
-    this.trainers.clear();
     this.st.dispose(); this.town?.dispose(); this.intro?.dispose();
     for (const rt of this.envRTs.values()) rt.dispose();
     this.envRTs.clear();
@@ -1522,9 +1421,4 @@ export class World {
 }
 
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-
-/**
- * A trainer's look: outfit and accent from their partner's colour, a stable variation from their id, so the same
- * person looks the same on every screen.
- */
 
