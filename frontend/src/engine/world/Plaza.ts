@@ -59,6 +59,8 @@ export class Walker {
   /** Fastest turn, radians per second: big partners turn more slowly. */
   turn = 7;
   private pace = 0;
+  private moveX = 0;
+  private moveZ = 0;
   /** A facing to turn toward while standing (faceTo); cleared once reached or on walking off. */
   private aim: number | null = null;
   get speed() { return Math.hypot(this.vx, this.vz); }
@@ -73,22 +75,28 @@ export class Walker {
    * turn is still large (a creature turns before it sets off), ease the pace in and out, and stay in bounds.
    */
   steer(dx: number, dz: number, speed: number, dt: number, bounds: Bounds = platform) {
-    let want = 0;
-    if (speed > 0 && (dx || dz)) {
+    let limit = Infinity;
+    const walking = speed > 0 && (dx !== 0 || dz !== 0);
+    if (walking) {
       this.aim = null;
+      this.moveX = dx; this.moveZ = dz;
       const heading = Math.atan2(dx, dz);
       const step = clamp(wrap(heading - this.face) * ease(10, dt), -this.turn * dt, this.turn * dt);
       this.face = wrap(this.face + step);
-      want = speed * THREE.MathUtils.smoothstep(Math.cos(wrap(heading - this.face)), 0.15, 0.9);
+      limit = speed * THREE.MathUtils.smoothstep(Math.cos(wrap(heading - this.face)), 0.15, 0.9);
     } else if (this.aim !== null) {
       const d = wrap(this.aim - this.face);
       this.face = wrap(this.face + clamp(d * ease(8, dt), -this.turn * dt, this.turn * dt));
       if (Math.abs(d) < 0.02) this.aim = null;
     }
+    const want = walking ? limit : 0;
     this.pace += (want - this.pace) * ease(want > this.pace ? 6 : 9, dt);
     if (!want && this.pace < 0.03) this.pace = 0;
+    // Rotate the model in place on a sharp turn, then move along the input line, not the changing yaw.
+    // Keep the last travel direction when the keys are released so braking doesn't curve either.
+    this.pace = Math.min(this.pace, limit);
     const step = this.pace * dt;
-    const at = bounds(this.x + Math.sin(this.face) * step, this.z + Math.cos(this.face) * step, this.radius);
+    const at = bounds(this.x + this.moveX * step, this.z + this.moveZ * step, this.radius);
     // Against an edge: the pace drops by the share of the step the edge took (it slides along, never through).
     const moved = Math.hypot(at.x - this.x, at.z - this.z);
     if (step > 1e-6 && moved < step * 0.999) this.pace *= moved / step;

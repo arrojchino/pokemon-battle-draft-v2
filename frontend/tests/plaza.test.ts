@@ -100,6 +100,25 @@ describe('plaza walking', () => {
     expect(p.me.speed).toBe(0);
     expect(run(p, 1)).toHaveLength(0); // standing still: nothing to send
   });
+  it.each([30, 60, 120])('takes a right-angle key turn without arcing off the new line at %i Hz', hz => {
+    const p = new Plaza(); p.enter({ x: 0, z: 0, face: Math.PI });
+    const dt = 1 / hz;
+    p.keys.add('KeyW');
+    for (let i = 0; i < hz; i++) p.update(dt);
+    const corner = p.spot();
+    p.keys.clear(); p.keys.add('KeyD');
+    p.update(dt);
+    expect(p.me.face).toBeLessThan(corner.face); // yaw begins immediately, without snapping
+    expect(p.me.face).toBeGreaterThan(Math.PI / 2 + 0.5);
+    for (let i = 0; i < hz / 2; i++) {
+      p.update(dt);
+      expect(p.me.z).toBeCloseTo(corner.z, 5);
+    }
+    expect(p.me.x).toBeGreaterThan(corner.x + 0.2);
+    p.keys.clear(); run(p, 1);
+    expect(p.me.z).toBeCloseTo(corner.z, 5);
+    expect(p.me.speed).toBe(0);
+  });
   it('walks to a clicked point and stops there', () => {
     const p = new Plaza(); p.enter(PLAZA_SPAWN[1]);
     p.walkTo(2, -2);
